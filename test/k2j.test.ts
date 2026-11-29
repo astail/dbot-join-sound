@@ -663,9 +663,12 @@ function fakeCall() {
       }),
     },
   };
-  // 通話にいる人（ユーザー ID → いる VC）。既定では host が Bot と同じ vc-1 にいる
+  // 通話にいる人（ユーザー ID → いる VC）。既定では host・u1・j1 が Bot と同じ vc-1 にいる
+  // （テストでは u1 を韓国語話者、j1 を日本語話者にする）
   const voiceStates = new Map<string, { channelId: string | null }>([
     ["host", { channelId: "vc-1" }],
+    ["u1", { channelId: "vc-1" }],
+    ["j1", { channelId: "vc-1" }],
   ]);
   const guild = {
     id: "g1",
@@ -705,7 +708,7 @@ async function waitForTranscription(transcribe: { mock: { callCount(): number } 
 
 test("受信が失敗したら、話し続けていてもすぐには拾い直さず、ログも人ごとに間引く", async () => {
   configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
-  await writeSpeakers({ u1: "ko" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
   await writeTriggers(["host"]);
   const call = fakeCall();
   listenForSpeech(call.connection as never, call.guild as never, call.session);
@@ -731,7 +734,7 @@ test("受信が失敗したら、話し続けていてもすぐには拾い直�
 
 test("30 秒で区切ったあとも話し続けていれば、続きを拾う", async () => {
   configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
-  await writeSpeakers({ u1: "ko" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
   await writeTriggers(["host"]);
   const call = fakeCall();
   listenForSpeech(call.connection as never, call.guild as never, call.session);
@@ -751,7 +754,7 @@ test("30 秒で区切ったあとも話し続けていれば、続きを拾う",
 
 test("話者に指定していない人の声は受け取らない", async () => {
   configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
-  await writeSpeakers({ u1: "ko" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
   await writeTriggers(["host"]);
   const call = fakeCall();
   listenForSpeech(call.connection as never, call.guild as never, call.session);
@@ -762,7 +765,7 @@ test("話者に指定していない人の声は受け取らない", async () =>
 
 test("字幕の条件にしている人がいなければ、話者の声も受け取らない", async () => {
   configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
-  await writeSpeakers({ u1: "ko" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
   const call = fakeCall();
   listenForSpeech(call.connection as never, call.guild as never, call.session);
   call.speaking.emit("start", "u1");
@@ -772,13 +775,13 @@ test("字幕の条件にしている人がいなければ、話者の声も受�
 
 test("字幕の条件にした人の誰かが Bot と同じ通話にいるときだけ、話者の声を受け取る", async () => {
   configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
-  await writeSpeakers({ u1: "ko" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
   await writeTriggers(["t1", "t2"]);
   const call = fakeCall();
   listenForSpeech(call.connection as never, call.guild as never, call.session);
   const subscribed = () => call.connection.receiver.subscribe.mock.callCount();
 
-  // 条件にしていない人（host）しかいない・条件の人が別の VC にいる・通話にいない
+  // 条件にしていない人（host と話者）しかいない・条件の人が別の VC にいる・通話にいない
   call.voiceStates.set("t1", { channelId: "vc-2" });
   call.voiceStates.set("t2", { channelId: null });
   call.speaking.emit("start", "u1");
@@ -795,6 +798,8 @@ test("字幕の条件にした人の誰かが Bot と同じ通話にいるとき
 
   // Bot が vc-2 へ移されたら、移動先にいる人で判断する
   call.voiceStates.delete("t2");
+  call.voiceStates.set("u1", { channelId: "vc-2" });
+  call.voiceStates.set("j1", { channelId: "vc-2" });
   call.session.channelId = "vc-2";
   call.speaking.emit("start", "u1");
   await flush();
@@ -805,7 +810,7 @@ test("字幕の条件にした人の誰かが Bot と同じ通話にいるとき
 
 test("字幕の条件にした人が、話している間に通話を抜けたら、その発話は文字起こしに回さない", async () => {
   configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
-  await writeSpeakers({ u1: "ko" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
   await writeTriggers(["host"]);
   const call = fakeCall();
   listenForSpeech(call.connection as never, call.guild as never, call.session);
@@ -830,7 +835,7 @@ test("字幕の条件にした人が、話している間に通話を抜けた�
 
 test("字幕の条件にした人が話の途中で抜けたら、話し終える前に戻ってきても、その発話は文字起こしに回さない", async () => {
   configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
-  await writeSpeakers({ u1: "ko" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
   await writeTriggers(["host"]);
   const call = fakeCall();
   listenForSpeech(call.connection as never, call.guild as never, call.session);
@@ -852,7 +857,7 @@ test("字幕の条件にした人が話の途中で抜けたら、話し終え�
 
 test("30 秒で区切った時点で字幕の条件にした人がいなければ、区切った分も回さず、続きも拾わない", async () => {
   configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
-  await writeSpeakers({ u1: "ko" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
   await writeTriggers(["host"]);
   const call = fakeCall();
   listenForSpeech(call.connection as never, call.guild as never, call.session);
@@ -875,5 +880,55 @@ test("30 秒で区切った時点で字幕の条件にした人がいなけれ�
     assert.equal(transcribe.mock.callCount(), 0);
     assert.equal(call.connection.receiver.subscribe.mock.callCount(), 1);
     call.speaking.users.delete("u1");
+  });
+});
+
+test("韓国語話者と日本語話者がどちらも Bot と同じ通話にいるときだけ、話者の声を受け取る", async () => {
+  configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
+  await writeTriggers(["host"]);
+  const call = fakeCall();
+  listenForSpeech(call.connection as never, call.guild as never, call.session);
+  const subscribed = () => call.connection.receiver.subscribe.mock.callCount();
+
+  // 韓国語話者しかいない（日本語話者は別の VC にいる）
+  call.voiceStates.set("j1", { channelId: "vc-2" });
+  call.speaking.emit("start", "u1");
+  await flush();
+  assert.equal(subscribed(), 0);
+
+  // 日本語話者しかいない
+  call.voiceStates.set("j1", { channelId: "vc-1" });
+  call.voiceStates.delete("u1");
+  call.speaking.emit("start", "j1");
+  await flush();
+  assert.equal(subscribed(), 0);
+
+  // 両方そろったら受け取る
+  call.voiceStates.set("u1", { channelId: "vc-1" });
+  call.speaking.emit("start", "j1");
+  await flush();
+  assert.equal(subscribed(), 1);
+  call.streams[0]!.destroy();
+  await flush();
+});
+
+test("話している間にもう一方の言語の話者が抜けたら、その発話は文字起こしに回さない", async () => {
+  configureVoiceTranslation(fakeTranslator().translator, { OPENAI_API_KEY: "sk-test" });
+  await writeSpeakers({ u1: "ko", j1: "ja" });
+  await writeTriggers(["host"]);
+  const call = fakeCall();
+  listenForSpeech(call.connection as never, call.guild as never, call.session);
+  await withSilentTranscription(async (transcribe) => {
+    call.speaking.emit("start", "u1");
+    const stream = call.streams[0]!;
+    for (let i = 0; i < 30; i++) stream.push(opusPacket);
+    await flush();
+    call.voiceStates.delete("j1");
+    stream.push(opusPacket);
+    await flush();
+    assert.equal(stream.destroyed, true);
+    await waitForTranscription(transcribe);
+    assert.equal(transcribe.mock.callCount(), 0);
   });
 });
