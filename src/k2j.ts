@@ -363,7 +363,8 @@ async function displayName(guild: Guild, userId: string): Promise<string> {
  * 参加した通話で、話者に指定した人の発話を拾って字幕にする。韓国語話者は日本語に、
  * 日本語話者は韓国語に訳す。字幕は Bot がいる VC の付属チャットに投稿する
  * （Bot が別の VC へ移されたら移動先に投稿する）。字幕の条件にした人が誰も
- * Bot と同じ通話にいなければ、発話を受け取らない。
+ * Bot と同じ通話にいないときと、Bot と同じ通話に韓国語話者か日本語話者の片方しか
+ * いないときは、発話を受け取らない。
  */
 export function listenForSpeech(
   connection: VoiceConnection,
@@ -405,30 +406,40 @@ export function listenForSpeech(
     },
   };
 
-  // 条件にした人の誰かが、Bot がいる VC にいるか（Bot が移されたら移動先で見る）
-  const triggerInCall = () =>
-    readTriggers().some((id) => guild.voiceStates.cache.get(id)?.channelId === session.channelId);
+  // その人が、Bot がいる VC にいるか（Bot が移されたら移動先で見る）
+  const inCall = (id: string) => guild.voiceStates.cache.get(id)?.channelId === session.channelId;
+  // 条件にした人の誰かがいて、韓国語話者と日本語話者がどちらもいるか。
+  // 片方の言語の人しかいなければ、訳しても読む人がいないので字幕を出さない
+  const canSubtitle = () => {
+    if (!readTriggers().some(inCall)) return false;
+    const langs = new Set(
+      Object.entries(readSpeakers())
+        .filter(([id]) => inCall(id))
+        .map(([, lang]) => lang),
+    );
+    return langs.has("ko") && langs.has("ja");
+  };
 
   const startCapture = (userId: string) => {
     if (
       session.destroyed ||
       capturing.has(userId) ||
       !readSpeakers()[userId] ||
-      !triggerInCall()
+      !canSubtitle()
     ) {
       return;
     }
     capturing.add(userId);
     let truncated = false;
-    // 受け取っている間も条件の人がいるかを見て、いなくなったらその発話を捨てる。
-    // あとで戻ってきても、誰もいなかった間の声を OpenAI に送らないように
-    captureUtterance(connection.receiver, userId, triggerInCall)
+    // 受け取っている間も条件の人と両方の言語の話者がいるかを見て、いなくなったらその発話を捨てる。
+    // あとで戻ってきても、いなかった間の声を OpenAI に送らないように
+    captureUtterance(connection.receiver, userId, canSubtitle)
       .then((captured) => {
         truncated = captured.truncated;
         // 話している間に指定が変わったときのため、言語は話し終えた時点で引き直す。
-        // 黙っている間（声が届かない間）に条件の人が抜けたときも、文字起こしに回さない
+        // 黙っている間（声が届かない間）に条件の人や片方の言語の話者が抜けたときも、文字起こしに回さない
         const lang = readSpeakers()[userId];
-        if (!session.destroyed && lang && captured.pcm.length > 0 && triggerInCall()) {
+        if (!session.destroyed && lang && captured.pcm.length > 0 && canSubtitle()) {
           active.pipeline.handleUtterance(guild.id, userId, captured.pcm, lang, out);
         }
       })
