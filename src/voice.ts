@@ -223,28 +223,38 @@ export async function joinChannel(
 // 起動時に、人がいる通話へ自分から入る。通話中に再起動しても、誰かが入り直すか
 // 呼び直すまで戻ってこない、ということがないようにする。きっかけになった人がいないので
 // すでにいる人の入室音は鳴らさず、Bot 自身の名前で入室を読み上げる（Bot は音声を
-// 登録できないので、必ず名前の読み上げになる）
-export async function joinOccupiedChannel(guild: Guild): Promise<void> {
+// 登録できないので、必ず名前の読み上げになる）。botIds は同じプロセスで動く全 Bot の ID
+export async function joinOccupiedChannel(guild: Guild, botIds: string[]): Promise<void> {
   const botId = guild.client.user.id;
-  // 起動の処理より先に、誰かの入室をきっかけに参加していることがある
+  // 全 Bot の準備ができるのを待つ間に、誰かの入室をきっかけに参加していることがある
   if (getSession(botId, guild.id)) return;
 
-  // 自動参加と同じ条件で絞り、人が多い通話から入る。複数の Bot がいれば、残りの通話には
-  // 後から処理した Bot が入る（参加の予約は joinChannel 内で await より前に済む）
-  const target = guild.channels.cache
+  // 再起動の直後は前のプロセスの接続が Discord に残っていて、どの Bot がどこにいたかわかる。
+  // 担当していた通話の人から Bot が離れたり入れ替わったりしないよう、そこに人が残っていれば戻る
+  const previous = guild.members.me?.voice.channelId;
+  // 自動参加と同じ条件で絞る
+  const candidates = guild.channels.cache
     .filter(
       (channel): channel is VoiceChannel =>
         channel.type === ChannelType.GuildVoice &&
         channel.id !== guild.afkChannelId &&
-        channel.joinable &&
-        !isChannelAttended(guild.id, channel.id),
+        // joinable は残っている自分の接続も人数に数え、上限ちょうどだと満員と判定する。
+        // 前にいた通話は直前まで入れていたので見ない
+        (channel.id === previous || channel.joinable) &&
+        !isChannelAttended(guild.id, channel.id) &&
+        // ほかの Bot が前にいた通話は、その Bot が戻るので空けておく
+        !channel.members.some((m) => m.id !== botId && botIds.includes(m.id)),
     )
     .map((channel) => ({
       channel,
       humans: channel.members.filter((m) => !m.user.bot).size,
     }))
-    .filter(({ humans }) => humans > 0)
-    .sort((a, b) => b.humans - a.humans)[0];
+    .filter(({ humans }) => humans > 0);
+  // 戻る先がなければ人が多い通話に入る。複数の Bot がいれば、残りの通話には後から
+  // 処理した Bot が入る（参加の予約は joinChannel 内で await より前に済む）
+  const target =
+    candidates.find(({ channel }) => channel.id === previous) ??
+    candidates.sort((a, b) => b.humans - a.humans)[0];
   if (!target) return;
 
   await joinChannel(target.channel, {

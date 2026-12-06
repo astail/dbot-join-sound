@@ -7,6 +7,10 @@ import { ChannelType, Collection, type Guild, type VoiceState } from "discord.js
 const actualVoice = await import("@discordjs/voice");
 const { AudioPlayerStatus } = actualVoice;
 
+// 接続が Ready になるまでの待ち。複数の Bot が同時に参加する場面を作るため、
+// テストから止めておけるようにする
+let connecting: Promise<void> = Promise.resolve();
+
 mock.module("@discordjs/voice", {
   namedExports: {
     ...actualVoice,
@@ -28,7 +32,7 @@ mock.module("@discordjs/voice", {
       on() {},
       destroy() {},
     }),
-    entersState: async () => {},
+    entersState: () => connecting,
   },
 });
 
@@ -60,6 +64,9 @@ const { getSession, handleVoiceStateUpdate, joinOccupiedChannel } = await import
   "../src/voice.ts"
 );
 
+// 同じプロセスで動く全 Bot
+const BOT_IDS = ["bot-a", "bot-b"];
+
 // セッションは guild ごとに持たれるので、テストごとに別 guild を使って隔離する
 let guildSeq = 0;
 let guildId = "";
@@ -67,12 +74,15 @@ let guildId = "";
 beforeEach(() => {
   guildId = `guild-${++guildSeq}`;
   synthesized.length = 0;
+  connecting = Promise.resolve();
 });
 
 type ChannelSpec = {
   id: string;
   humans?: number;
   bots?: number;
+  // 再起動の前にこの通話にいた Bot。前のプロセスの接続が Discord に残っている
+  previousBots?: string[];
   type?: ChannelType;
   joinable?: boolean;
 };
@@ -85,22 +95,23 @@ function guildSeenBy(
   { afkChannelId = null as string | null, botName = "読み上げBot" } = {},
 ): Guild {
   const client = { user: { id: botId } };
+  const previous = channels.find((spec) => spec.previousBots?.includes(botId));
   const guild = {
     id: guildId,
     afkChannelId,
     client,
     voiceAdapterCreator: () => ({}),
-    members: { me: { displayName: botName } },
+    members: {
+      me: { displayName: botName, voice: { channelId: previous?.id ?? null } },
+    },
     channels: { cache: new Collection<string, unknown>() },
   };
   for (const spec of channels) {
-    const members = new Collection<string, { user: { bot: boolean } }>();
-    for (let i = 0; i < (spec.humans ?? 0); i++) {
-      members.set(`${spec.id}-human-${i}`, { user: { bot: false } });
-    }
-    for (let i = 0; i < (spec.bots ?? 0); i++) {
-      members.set(`${spec.id}-bot-${i}`, { user: { bot: true } });
-    }
+    const members = new Collection<string, { id: string; user: { bot: boolean } }>();
+    const add = (id: string, bot: boolean) => members.set(id, { id, user: { bot } });
+    for (let i = 0; i < (spec.humans ?? 0); i++) add(`${spec.id}-human-${i}`, false);
+    for (let i = 0; i < (spec.bots ?? 0); i++) add(`${spec.id}-bot-${i}`, true);
+    for (const id of spec.previousBots ?? []) add(id, true);
     guild.channels.cache.set(spec.id, {
       id: spec.id,
       type: spec.type ?? ChannelType.GuildVoice,
@@ -113,7 +124,16 @@ function guildSeenBy(
   return guild as unknown as Guild;
 }
 
-// 起動後に誰かが VC に入る
+// Bot が起動して、人がいる通話を探す
+function startup(
+  botId: string,
+  channels: ChannelSpec[],
+  options?: Parameters<typeof guildSeenBy>[2],
+): Promise<void> {
+  return joinOccupiedChannel(guildSeenBy(botId, channels, options), BOT_IDS);
+}
+
+// 誰かが VC に入る
 async function humanJoins(
   botId: string,
   userId: string,
@@ -140,9 +160,7 @@ async function humanJoins(
 }
 
 test("人がいる通話があれば起動時に入り、Bot 自身の名前と声で入室を読み上げる", async () => {
-  await joinOccupiedChannel(
-    guildSeenBy("bot-a", [{ id: "vc-1", humans: 2 }], { botName: "読み上げBot" }),
-  );
+  await startup("bot-a", [{ id: "vc-1", humans: 2 }], { botName: "読み上げBot" });
 
   assert.equal(getSession("bot-a", guildId)?.channelId, "vc-1");
   assert.deepEqual(
@@ -153,37 +171,31 @@ test("人がいる通話があれば起動時に入り、Bot 自身の名前と�
 });
 
 test("Bot の名前にも登録された読みを使う", async () => {
-  await joinOccupiedChannel(
-    guildSeenBy("bot-a", [{ id: "vc-1", humans: 1 }], { botName: "dbot" }),
-  );
+  await startup("bot-a", [{ id: "vc-1", humans: 1 }], { botName: "dbot" });
 
   assert.deepEqual(synthesized, ["bot-a:join:ディーボット"]);
 });
 
 test("人がいなければ起動時にどこにも入らない", async () => {
-  await joinOccupiedChannel(
-    guildSeenBy("bot-a", [
-      { id: "vc-1" },
-      // ほかの Bot しかいない通話も、人がいないのと同じ
-      { id: "vc-2", bots: 1 },
-    ]),
-  );
+  await startup("bot-a", [
+    { id: "vc-1" },
+    // ほかの Bot しかいない通話も、人がいないのと同じ
+    { id: "vc-2", bots: 1 },
+  ]);
 
   assert.equal(getSession("bot-a", guildId), undefined);
   assert.deepEqual(synthesized, []);
 });
 
 test("AFK・参加できない通話・ボイスチャンネル以外には、人がいても入らない", async () => {
-  await joinOccupiedChannel(
-    guildSeenBy(
-      "bot-a",
-      [
-        { id: "vc-afk", humans: 3 },
-        { id: "vc-locked", humans: 3, joinable: false },
-        { id: "stage", humans: 3, type: ChannelType.GuildStageVoice },
-      ],
-      { afkChannelId: "vc-afk" },
-    ),
+  await startup(
+    "bot-a",
+    [
+      { id: "vc-afk", humans: 3 },
+      { id: "vc-locked", humans: 3, joinable: false },
+      { id: "stage", humans: 3, type: ChannelType.GuildStageVoice },
+    ],
+    { afkChannelId: "vc-afk" },
   );
 
   assert.equal(getSession("bot-a", guildId), undefined);
@@ -191,27 +203,74 @@ test("AFK・参加できない通話・ボイスチャンネル以外には、�
 });
 
 test("人がいる通話が複数あれば、人が多い通話に入る", async () => {
-  await joinOccupiedChannel(
-    guildSeenBy("bot-a", [
-      { id: "vc-1", humans: 1 },
-      // Bot は人数に数えない
-      { id: "vc-2", humans: 2, bots: 3 },
-      { id: "vc-3", humans: 3 },
-    ]),
-  );
+  await startup("bot-a", [
+    { id: "vc-1", humans: 1 },
+    // Bot は人数に数えない
+    { id: "vc-2", humans: 2, bots: 3 },
+    { id: "vc-3", humans: 3 },
+  ]);
 
   assert.equal(getSession("bot-a", guildId)?.channelId, "vc-3");
 });
 
-test("複数の Bot は、人が多い通話から 1 体ずつ入る", async () => {
+test("再起動の前にいた通話に人が残っていれば、人が多い通話より優先して戻る", async () => {
+  await startup("bot-a", [
+    { id: "vc-1", humans: 1, previousBots: ["bot-a"] },
+    { id: "vc-2", humans: 5 },
+  ]);
+
+  assert.equal(getSession("bot-a", guildId)?.channelId, "vc-1");
+});
+
+test("前にいた通話は、残っている自分の接続の分で満員に見えても戻る", async () => {
+  await startup("bot-a", [
+    { id: "vc-1", humans: 1, previousBots: ["bot-a"], joinable: false },
+    { id: "vc-2", humans: 5 },
+  ]);
+
+  assert.equal(getSession("bot-a", guildId)?.channelId, "vc-1");
+});
+
+test("前にいた通話に人が残っていなければ、人が多い通話に入る", async () => {
+  await startup("bot-a", [
+    { id: "vc-1", previousBots: ["bot-a"] },
+    { id: "vc-2", humans: 1 },
+    { id: "vc-3", humans: 2 },
+  ]);
+
+  assert.equal(getSession("bot-a", guildId)?.channelId, "vc-3");
+});
+
+test("ほかの Bot が前にいた通話は、先に処理しても取らずにその Bot のために空けておく", async () => {
+  const channels = [
+    { id: "vc-1", humans: 2, previousBots: ["bot-b"] },
+    { id: "vc-2", humans: 1 },
+  ];
+
+  await startup("bot-a", channels, { botName: "Aさん" });
+  await startup("bot-b", channels, { botName: "Bさん" });
+
+  assert.equal(getSession("bot-a", guildId)?.channelId, "vc-2");
+  assert.equal(getSession("bot-b", guildId)?.channelId, "vc-1");
+  assert.deepEqual(synthesized, ["bot-a:join:Aさん", "bot-b:join:Bさん"]);
+});
+
+test("複数の Bot が同時に起動しても、人が多い通話から 1 体ずつ入る", async () => {
   const channels = [
     { id: "vc-1", humans: 1 },
     { id: "vc-2", humans: 3 },
     { id: "vc-3", humans: 2 },
   ];
+  // 1 体目の接続が Ready になる前に、2 体目が通話を選ぶ
+  let ready = () => {};
+  connecting = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
 
-  await joinOccupiedChannel(guildSeenBy("bot-a", channels, { botName: "Aさん" }));
-  await joinOccupiedChannel(guildSeenBy("bot-b", channels, { botName: "Bさん" }));
+  const joiningA = startup("bot-a", channels, { botName: "Aさん" });
+  const joiningB = startup("bot-b", channels, { botName: "Bさん" });
+  ready();
+  await Promise.all([joiningA, joiningB]);
 
   assert.equal(getSession("bot-a", guildId)?.channelId, "vc-2");
   assert.equal(getSession("bot-b", guildId)?.channelId, "vc-3");
@@ -221,25 +280,25 @@ test("複数の Bot は、人が多い通話から 1 体ずつ入る", async () 
 test("別の Bot がいる通話には起動時に入らない", async () => {
   const channels = [{ id: "vc-1", humans: 2 }];
 
-  await joinOccupiedChannel(guildSeenBy("bot-a", channels));
-  await joinOccupiedChannel(guildSeenBy("bot-b", channels));
+  await startup("bot-a", channels);
+  await startup("bot-b", channels);
 
   assert.equal(getSession("bot-a", guildId)?.channelId, "vc-1");
   assert.equal(getSession("bot-b", guildId), undefined);
   assert.deepEqual(synthesized, ["bot-a:join:読み上げBot"], "読み上げも 1 回だけ");
 });
 
-test("起動の処理より先に通話へ参加していれば、起動時の参加はしない", async () => {
+test("全 Bot の準備を待つ間に通話へ参加していれば、起動時の参加はしない", async () => {
   await humanJoins("bot-a", "u-1", "アステル", "vc-1");
 
-  await joinOccupiedChannel(guildSeenBy("bot-a", [{ id: "vc-2", humans: 5 }]));
+  await startup("bot-a", [{ id: "vc-2", humans: 5 }]);
 
   assert.equal(getSession("bot-a", guildId)?.channelId, "vc-1");
   assert.deepEqual(synthesized, ["bot-a:join:アステル"]);
 });
 
 test("起動後に誰かが入ってきて自動参加したときは、Bot の名前は読み上げない", async () => {
-  await joinOccupiedChannel(guildSeenBy("bot-a", [{ id: "vc-1" }]));
+  await startup("bot-a", [{ id: "vc-1" }]);
   assert.equal(getSession("bot-a", guildId), undefined);
 
   await humanJoins("bot-a", "u-1", "アステル", "vc-1");

@@ -85,13 +85,6 @@ function createClient(index: number): Client {
     assignSpeaker(c.user.id, index);
     prepareFixedPhrases(c.user.id);
     if (registersCommands) c.guilds.cache.each(registerCommands);
-    // 話者の割り当てより後に呼ぶ（入室の読み上げにその Bot の声を使う）。once なので
-    // Gateway の再接続では動かない
-    c.guilds.cache.each((guild) => {
-      joinOccupiedChannel(guild).catch((err) =>
-        console.error(`failed to join on startup in guild ${guild.id}:`, err),
-      );
-    });
   });
 
   // 起動後に招待されたサーバーにも登録する
@@ -133,6 +126,22 @@ function createClient(index: number): Client {
 
 // スラッシュコマンドは 1 体目の Bot にだけ登録する。全員に登録すると、同じコマンドが
 // Bot の数だけ候補に並ぶ（設定は共通なので、どの Bot から実行しても結果は同じ）
-await Promise.all(
-  tokens.map((token, i) => createClient(i).login(token)),
+const clients = tokens.map((_, i) => createClient(i));
+// 起動時の参加は全 Bot の準備ができてから行う。ほかの Bot が前にいた通話を避けるのに、
+// 全 Bot の ID が要るため
+const ready = clients.map(
+  (client) =>
+    new Promise<Client<true>>((resolve) => client.once(Events.ClientReady, resolve)),
 );
+await Promise.all(clients.map((client, i) => client.login(tokens[i])));
+const readyClients = await Promise.all(ready);
+const botIds = readyClients.map((client) => client.user.id);
+// 話者の割り当て（ClientReady）より後なので、入室の読み上げにその Bot の声を使える。
+// プロセスの起動時に 1 回だけで、Gateway の再接続では動かない
+for (const client of readyClients) {
+  client.guilds.cache.each((guild) => {
+    joinOccupiedChannel(guild, botIds).catch((err) =>
+      console.error(`failed to join on startup in guild ${guild.id}:`, err),
+    );
+  });
+}
