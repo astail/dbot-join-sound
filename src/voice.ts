@@ -10,7 +10,13 @@ import {
   type AudioPlayer,
   type AudioResource,
 } from "@discordjs/voice";
-import { ChannelType, type VoiceBasedChannel, type VoiceState } from "discord.js";
+import {
+  ChannelType,
+  type Guild,
+  type VoiceBasedChannel,
+  type VoiceChannel,
+  type VoiceState,
+} from "discord.js";
 import { createReadStream, existsSync } from "node:fs";
 import { Readable } from "node:stream";
 import { listenForSpeech, voiceTranslation } from "./k2j.js";
@@ -212,6 +218,39 @@ export async function joinChannel(
     throw err;
   }
   return session;
+}
+
+// 起動時に、人がいる通話へ自分から入る。通話中に再起動しても、誰かが入り直すか
+// 呼び直すまで戻ってこない、ということがないようにする。きっかけになった人がいないので
+// すでにいる人の入室音は鳴らさず、Bot 自身の名前で入室を読み上げる（Bot は音声を
+// 登録できないので、必ず名前の読み上げになる）
+export async function joinOccupiedChannel(guild: Guild): Promise<void> {
+  const botId = guild.client.user.id;
+  // 起動の処理より先に、誰かの入室をきっかけに参加していることがある
+  if (getSession(botId, guild.id)) return;
+
+  // 自動参加と同じ条件で絞り、人が多い通話から入る。複数の Bot がいれば、残りの通話には
+  // 後から処理した Bot が入る（参加の予約は joinChannel 内で await より前に済む）
+  const target = guild.channels.cache
+    .filter(
+      (channel): channel is VoiceChannel =>
+        channel.type === ChannelType.GuildVoice &&
+        channel.id !== guild.afkChannelId &&
+        channel.joinable &&
+        !isChannelAttended(guild.id, channel.id),
+    )
+    .map((channel) => ({
+      channel,
+      humans: channel.members.filter((m) => !m.user.bot).size,
+    }))
+    .filter(({ humans }) => humans > 0)
+    .sort((a, b) => b.humans - a.humans)[0];
+  if (!target) return;
+
+  await joinChannel(target.channel, {
+    id: botId,
+    displayName: guild.members.me?.displayName,
+  });
 }
 
 function destroySession(botId: string, guildId: string, expected?: Session): void {

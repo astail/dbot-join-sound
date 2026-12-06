@@ -15,7 +15,7 @@ import { handleMessage } from "./register.js";
 import { soundsDir } from "./sounds.js";
 import { TranslationIndex } from "./translations.js";
 import { createTranslator } from "./translator.js";
-import { handleVoiceStateUpdate } from "./voice.js";
+import { handleVoiceStateUpdate, joinOccupiedChannel } from "./voice.js";
 import { assignSpeaker, prepareFixedPhrases } from "./voicevox.js";
 
 // カンマ区切りで複数指定すると、その数だけ Bot が動く。同時に別々の通話へ入れるように
@@ -85,6 +85,13 @@ function createClient(index: number): Client {
     assignSpeaker(c.user.id, index);
     prepareFixedPhrases(c.user.id);
     if (registersCommands) c.guilds.cache.each(registerCommands);
+    // 話者の割り当てより後に呼ぶ（入室の読み上げにその Bot の声を使う）。once なので
+    // Gateway の再接続では動かない
+    c.guilds.cache.each((guild) => {
+      joinOccupiedChannel(guild).catch((err) =>
+        console.error(`failed to join on startup in guild ${guild.id}:`, err),
+      );
+    });
   });
 
   // 起動後に招待されたサーバーにも登録する
