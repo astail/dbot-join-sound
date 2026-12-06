@@ -11,11 +11,12 @@ import { readChatMessage, scheduleVcChatDeletion } from "./chat.js";
 import { commands, handleInteraction } from "./commands.js";
 import { ReactionTranslator } from "./reaction.js";
 import { configureVoiceTranslation } from "./k2j.js";
+import { type LastChannels, saveLastChannels, takeLastChannels } from "./last-channels.js";
 import { handleMessage } from "./register.js";
 import { soundsDir } from "./sounds.js";
 import { TranslationIndex } from "./translations.js";
 import { createTranslator } from "./translator.js";
-import { handleVoiceStateUpdate, joinOccupiedChannel } from "./voice.js";
+import { handleVoiceStateUpdate, joinOccupiedChannel, leaveAllChannels } from "./voice.js";
 import { assignSpeaker, prepareFixedPhrases } from "./voicevox.js";
 
 // カンマ区切りで複数指定すると、その数だけ Bot が動く。同時に別々の通話へ入れるように
@@ -127,6 +128,61 @@ function createClient(index: number): Client {
 // スラッシュコマンドは 1 体目の Bot にだけ登録する。全員に登録すると、同じコマンドが
 // Bot の数だけ候補に並ぶ（設定は共通なので、どの Bot から実行しても結果は同じ）
 const clients = tokens.map((_, i) => createClient(i));
+
+// 止めるとき（デプロイ・docker compose restart・毎日の再起動）は、通話を抜けてから終了する。
+// 抜けずに落ちると前の接続が Discord にしばらく残り、通話の人からは Bot が居続けている
+// ように見える。どこにいたかは保存しておき、次の起動でそこへ戻る
+async function shutdown(signal: string): Promise<void> {
+  console.log(`${signal} received: leaving voice channels before exit`);
+  const left = leaveAllChannels();
+  try {
+    await saveLastChannels(left);
+  } catch (err) {
+    console.error("failed to save last channels:", err);
+  }
+  await waitUntilLeft(left);
+  await Promise.all(clients.map((client) => client.destroy()));
+  process.exit(0);
+}
+
+// docker compose は既定で 10 秒待ってから SIGKILL するので、それより短く打ち切る
+const LEAVE_TIMEOUT_MS = 5_000;
+
+// 抜ける知らせは Gateway で送られ、その送信は非同期なので、すぐ client.destroy() すると
+// 届かないことがある。抜けた通話の自分の voice state が空になった（Discord が受け取った）
+// のを見てから切断する
+function waitUntilLeft(left: LastChannels): Promise<void> {
+  const remaining = () =>
+    clients.some(
+      (client) =>
+        client.isReady() &&
+        Object.entries(left).some(
+          ([guildId, bots]) =>
+            client.user.id in bots &&
+            client.guilds.cache.get(guildId)?.members.me?.voice.channelId,
+        ),
+    );
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      for (const client of clients) client.off(Events.VoiceStateUpdate, check);
+      resolve();
+    };
+    const check = () => {
+      if (!remaining()) finish();
+    };
+    const timer = setTimeout(() => {
+      console.error("timed out waiting to leave voice channels");
+      finish();
+    }, LEAVE_TIMEOUT_MS);
+    for (const client of clients) client.on(Events.VoiceStateUpdate, check);
+    check();
+  });
+}
+
+process.once("SIGTERM", (signal) => void shutdown(signal));
+process.once("SIGINT", (signal) => void shutdown(signal));
+
 // 起動時の参加は全 Bot の準備ができてから行う。ほかの Bot が前にいた通話を避けるのに、
 // 全 Bot の ID が要るため
 const ready = clients.map(
@@ -136,11 +192,12 @@ const ready = clients.map(
 await Promise.all(clients.map((client, i) => client.login(tokens[i])));
 const readyClients = await Promise.all(ready);
 const botIds = readyClients.map((client) => client.user.id);
+const lastChannels = takeLastChannels();
 // 話者の割り当て（ClientReady）より後なので、入室の読み上げにその Bot の声を使える。
 // プロセスの起動時に 1 回だけで、Gateway の再接続では動かない
 for (const client of readyClients) {
   client.guilds.cache.each((guild) => {
-    joinOccupiedChannel(guild, botIds).catch((err) =>
+    joinOccupiedChannel(guild, botIds, lastChannels[guild.id]).catch((err) =>
       console.error(`failed to join on startup in guild ${guild.id}:`, err),
     );
   });

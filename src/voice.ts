@@ -118,6 +118,9 @@ type Session = {
 // 1 プロセスで複数の Bot が動くので、キーに Bot の ID を含める
 const sessions = new Map<string, Session>();
 
+// 終了に向けて通話を抜けたあとは、入室やコマンドをきっかけに入り直さない
+let closing = false;
+
 function sessionKey(botId: string, guildId: string): string {
   return `${botId}:${guildId}`;
 }
@@ -149,10 +152,24 @@ export function leaveChannel(botId: string, guildId: string): boolean {
   return true;
 }
 
+// 終了するときに、全 Bot が参加中の通話をすべて抜ける。次の起動で戻れるよう、
+// どこにいたか（サーバー ID → Bot の ID → チャンネル ID）を返す
+export function leaveAllChannels(): Record<string, Record<string, string>> {
+  closing = true;
+  const left: Record<string, Record<string, string>> = {};
+  for (const [key, session] of [...sessions]) {
+    const guildId = key.slice(session.botId.length + 1);
+    (left[guildId] ??= {})[session.botId] = session.channelId;
+    destroySession(session.botId, guildId, session);
+  }
+  return left;
+}
+
 export async function joinChannel(
   channel: VoiceBasedChannel,
   initialJoiner?: { id: string; displayName: string | undefined },
 ): Promise<Session> {
+  if (closing) throw new Error("終了中なので通話に入りません");
   const guildId = channel.guild.id;
   const botId = channel.client.user.id;
   const translatesSpeech = voiceTranslation() !== null;
@@ -223,15 +240,21 @@ export async function joinChannel(
 // 起動時に、人がいる通話へ自分から入る。通話中に再起動しても、誰かが入り直すか
 // 呼び直すまで戻ってこない、ということがないようにする。きっかけになった人がいないので
 // すでにいる人の入室音は鳴らさず、Bot 自身の名前で入室を読み上げる（Bot は音声を
-// 登録できないので、必ず名前の読み上げになる）。botIds は同じプロセスで動く全 Bot の ID
-export async function joinOccupiedChannel(guild: Guild, botIds: string[]): Promise<void> {
+// 登録できないので、必ず名前の読み上げになる）。botIds は同じプロセスで動く全 Bot の ID、
+// lastChannels は前回の終了時に保存した、このサーバーで各 Bot がいた通話（Bot の ID → チャンネル ID）
+export async function joinOccupiedChannel(
+  guild: Guild,
+  botIds: string[],
+  lastChannels: Record<string, string> = {},
+): Promise<void> {
   const botId = guild.client.user.id;
   // 全 Bot の準備ができるのを待つ間に、誰かの入室をきっかけに参加していることがある
   if (getSession(botId, guild.id)) return;
 
-  // 再起動の直後は前のプロセスの接続が Discord に残っていて、どの Bot がどこにいたかわかる。
-  // 担当していた通話の人から Bot が離れたり入れ替わったりしないよう、そこに人が残っていれば戻る
-  const previous = guild.members.me?.voice.channelId;
+  // 担当していた通話の人から Bot が離れたり入れ替わったりしないよう、前にいた通話に人が
+  // 残っていれば戻る。ふつうは終了時に保存した通話でわかる。保存できずに落ちたときは、
+  // 前のプロセスの接続が Discord に残っているので、そこからわかる
+  const previous = lastChannels[botId] ?? guild.members.me?.voice.channelId;
   // 自動参加と同じ条件で絞る
   const candidates = guild.channels.cache
     .filter(
@@ -243,7 +266,10 @@ export async function joinOccupiedChannel(guild: Guild, botIds: string[]): Promi
         (channel.id === previous || channel.joinable) &&
         !isChannelAttended(guild.id, channel.id) &&
         // ほかの Bot が前にいた通話は、その Bot が戻るので空けておく
-        !channel.members.some((m) => m.id !== botId && botIds.includes(m.id)),
+        !botIds.some(
+          (id) =>
+            id !== botId && (lastChannels[id] === channel.id || channel.members.has(id)),
+        ),
     )
     .map((channel) => ({
       channel,

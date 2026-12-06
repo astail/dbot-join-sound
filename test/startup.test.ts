@@ -60,9 +60,8 @@ mock.module("../src/voicevox.ts", {
 // ここで見たいのはどこに入って何を読むかで、入室前の待ちは関係ない
 process.env.ANNOUNCE_DELAY_MS = "0";
 
-const { getSession, handleVoiceStateUpdate, joinOccupiedChannel } = await import(
-  "../src/voice.ts"
-);
+const { getSession, handleVoiceStateUpdate, joinOccupiedChannel, leaveAllChannels } =
+  await import("../src/voice.ts");
 
 // 同じプロセスで動く全 Bot
 const BOT_IDS = ["bot-a", "bot-b"];
@@ -124,13 +123,19 @@ function guildSeenBy(
   return guild as unknown as Guild;
 }
 
-// Bot が起動して、人がいる通話を探す
+// Bot が起動して、人がいる通話を探す。lastChannels は前回の終了時に保存した、
+// 各 Bot がいた通話（Bot の ID → チャンネル ID）
 function startup(
   botId: string,
   channels: ChannelSpec[],
-  options?: Parameters<typeof guildSeenBy>[2],
+  {
+    lastChannels,
+    ...options
+  }: NonNullable<Parameters<typeof guildSeenBy>[2]> & {
+    lastChannels?: Record<string, string>;
+  } = {},
 ): Promise<void> {
-  return joinOccupiedChannel(guildSeenBy(botId, channels, options), BOT_IDS);
+  return joinOccupiedChannel(guildSeenBy(botId, channels, options), BOT_IDS, lastChannels);
 }
 
 // 誰かが VC に入る
@@ -241,6 +246,40 @@ test("前にいた通話に人が残っていなければ、人が多い通話�
   assert.equal(getSession("bot-a", guildId)?.channelId, "vc-3");
 });
 
+test("終了時に保存した通話に人が残っていれば、人が多い通話より優先して戻る", async () => {
+  // 終了の前に抜けているので、Discord には前の接続が残っていない
+  await startup("bot-a", [{ id: "vc-1", humans: 1 }, { id: "vc-2", humans: 5 }], {
+    lastChannels: { "bot-a": "vc-1" },
+  });
+
+  assert.equal(getSession("bot-a", guildId)?.channelId, "vc-1");
+});
+
+test("終了時に保存した通話に人が残っていなければ、人が多い通話に入る", async () => {
+  await startup(
+    "bot-a",
+    [{ id: "vc-1" }, { id: "vc-2", humans: 1 }, { id: "vc-3", humans: 2 }],
+    { lastChannels: { "bot-a": "vc-1" } },
+  );
+
+  assert.equal(getSession("bot-a", guildId)?.channelId, "vc-3");
+});
+
+test("ほかの Bot が終了時にいた通話は、先に処理しても取らずにその Bot のために空けておく", async () => {
+  const channels = [
+    { id: "vc-1", humans: 2 },
+    { id: "vc-2", humans: 1 },
+  ];
+  const lastChannels = { "bot-b": "vc-1" };
+
+  await startup("bot-a", channels, { botName: "Aさん", lastChannels });
+  await startup("bot-b", channels, { botName: "Bさん", lastChannels });
+
+  assert.equal(getSession("bot-a", guildId)?.channelId, "vc-2");
+  assert.equal(getSession("bot-b", guildId)?.channelId, "vc-1");
+  assert.deepEqual(synthesized, ["bot-a:join:Aさん", "bot-b:join:Bさん"]);
+});
+
 test("ほかの Bot が前にいた通話は、先に処理しても取らずにその Bot のために空けておく", async () => {
   const channels = [
     { id: "vc-1", humans: 2, previousBots: ["bot-b"] },
@@ -305,4 +344,23 @@ test("起動後に誰かが入ってきて自動参加したときは、Bot の�
 
   assert.equal(getSession("bot-a", guildId)?.channelId, "vc-1");
   assert.deepEqual(synthesized, ["bot-a:join:アステル"]);
+});
+
+// 終了したあとは通話に入らなくなり、ほかのテストに響くので最後に置く
+test("終了するときは参加中の通話をすべて抜けてどこにいたかを返し、そのあとは入り直さない", async () => {
+  const channels = [
+    { id: "vc-1", humans: 2 },
+    { id: "vc-2", humans: 1 },
+  ];
+  await startup("bot-a", channels);
+  await startup("bot-b", channels);
+
+  const left = leaveAllChannels();
+
+  assert.deepEqual(left[guildId], { "bot-a": "vc-1", "bot-b": "vc-2" });
+  assert.equal(getSession("bot-a", guildId), undefined);
+  assert.equal(getSession("bot-b", guildId), undefined);
+  // 抜けたあとに誰かが入ってきても、自動参加しない
+  await assert.rejects(humanJoins("bot-a", "u-1", "アステル", "vc-1"));
+  assert.equal(getSession("bot-a", guildId), undefined);
 });
