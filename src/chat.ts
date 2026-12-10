@@ -8,8 +8,9 @@ import { enqueueText, getSession } from "./voice.js";
 import { applyYomi } from "./yomi.js";
 
 // 長文を最後まで読むと入退室の音がその分待たされるので、ここで打ち切る。Raspberry Pi 4
-// では 12 字の合成でも 5 秒ほどかかり、長いほど読み上げが遅れる
-export const MAX_SPEECH_LENGTH = 10;
+// では 12 字の合成でも 5 秒ほどかかり、長いほど読み上げが遅れる。
+// VC 付属チャットは通話中の会話そのものなので打ち切らず全文読む
+export const MAX_SPEECH_LENGTH = 20;
 
 const DEFAULT_VC_CHAT_DELETE_SECONDS = 30;
 // setTimeout の上限（約24.8日）より十分短く、分と秒の取り違えのような
@@ -77,7 +78,10 @@ export async function writeChannels(channelIds: string[]): Promise<void> {
 }
 
 /** チャットの本文を、読み上げてそれらしく聞こえる文に整える。 */
-export function toSpeechText(content: string): string {
+export function toSpeechText(
+  content: string,
+  maxLength = MAX_SPEECH_LENGTH,
+): string {
   const text = content
     // 伏せ字を読み上げるとネタバレになる
     .replace(/\|\|[\s\S]*?\|\|/g, "伏せ字")
@@ -92,8 +96,8 @@ export function toSpeechText(content: string): string {
     .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f\u20e3]/gu, "")
     .replace(/\s+/g, " ")
     .trim();
-  return text.length > MAX_SPEECH_LENGTH
-    ? `${text.slice(0, MAX_SPEECH_LENGTH)} 以下略`
+  return text.length > maxLength
+    ? `${text.slice(0, maxLength)} 以下略`
     : text;
 }
 
@@ -140,7 +144,7 @@ export function readChatMessage(
   // メンションやカスタム絵文字を <@id> などの元の形のまま消せるよう、cleanContent ではなく
   // content を使う。読み方は打ち切る前に当てる（名前が途中で切れると読み方が当たらない）
   const text = [
-    toSpeechText(applyYomi(message.content)),
+    toSpeechText(applyYomi(message.content), isVcChat ? Infinity : MAX_SPEECH_LENGTH),
     toAttachmentNotice([...message.attachments.values()]),
   ]
     .filter((part) => part !== "")

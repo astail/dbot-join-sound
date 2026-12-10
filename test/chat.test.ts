@@ -138,10 +138,12 @@ test("メンションだけの発言は読み上げない", () => {
   assert.deepEqual(enqueued, []);
 });
 
-test("読み方は打ち切る前に当てる", () => {
+test("読み方は打ち切る前に当てる", async () => {
   // 「mame」を「まめ」と読む辞書（上のモック）。元の文は上限を超えるが、読み方を当てると収まる。
-  // 先に打ち切ると「mame」が途中で切れて読み方が当たらない
-  readChatMessage(chatMessage("vc-1", `${"あ".repeat(MAX_SPEECH_LENGTH - 2)}mame`));
+  // 先に打ち切ると「mame」が途中で切れて読み方が当たらない。VC 付属チャットは打ち切らないので
+  // 登録チャンネルで確かめる
+  await writeChannels(["text-1"]);
+  readChatMessage(chatMessage("text-1", `${"あ".repeat(MAX_SPEECH_LENGTH - 2)}mame`));
   assert.deepEqual(enqueued, [`${"あ".repeat(MAX_SPEECH_LENGTH - 2)}まめ`]);
 });
 
@@ -170,6 +172,16 @@ test("長文は途中で打ち切る", () => {
   const text = toSpeechText("あ".repeat(MAX_SPEECH_LENGTH + 1));
 
   assert.equal(text, `${"あ".repeat(MAX_SPEECH_LENGTH)} 以下略`);
+});
+
+test("VC付属チャットは長文でも全文読み、登録チャンネルは打ち切る", async () => {
+  await writeChannels(["text-1"]);
+  const long = "あ".repeat(MAX_SPEECH_LENGTH + 1);
+
+  readChatMessage(chatMessage("vc-1", long));
+  readChatMessage(chatMessage("text-1", long));
+
+  assert.deepEqual(enqueued, [long, `${"あ".repeat(MAX_SPEECH_LENGTH)} 以下略`]);
 });
 
 test("画像や動画の添付を知らせる", () => {
