@@ -104,21 +104,20 @@ export function toSpeechText(
 // contentType を付けないクライアントがあるため拡張子でもフォールバック判定する
 const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp|avif|heic)$/i;
 const VIDEO_EXTENSION = /\.(mp4|mov|webm|mkv|avi)$/i;
+const AUDIO_EXTENSION = /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)$/i;
 
-/** 画像・動画の添付を知らせる文。どちらもなければ空文字。 */
+/** 画像・動画・音声の添付を知らせる文。どれもなければ空文字。 */
 export function toAttachmentNotice(
   attachments: { contentType: string | null; name: string }[],
 ): string {
-  const hasImage = attachments.some(
-    (a) => a.contentType?.startsWith("image/") || IMAGE_EXTENSION.test(a.name),
-  );
-  const hasVideo = attachments.some(
-    (a) => a.contentType?.startsWith("video/") || VIDEO_EXTENSION.test(a.name),
-  );
-  if (hasImage && hasVideo) return "画像と動画がアップロードされました";
-  if (hasImage) return "画像がアップロードされました";
-  if (hasVideo) return "動画がアップロードされました";
-  return "";
+  const has = (type: string, extension: RegExp) =>
+    attachments.some((a) => a.contentType?.startsWith(type) || extension.test(a.name));
+  const kinds = [
+    has("image/", IMAGE_EXTENSION) && "画像",
+    has("video/", VIDEO_EXTENSION) && "動画",
+    has("audio/", AUDIO_EXTENSION) && "音声",
+  ].filter(Boolean);
+  return kinds.length === 0 ? "" : `${kinds.join("と")}がアップロードされました`;
 }
 
 /**
@@ -149,7 +148,7 @@ export function readChatMessage(
   ]
     .filter((part) => part !== "")
     .join("、");
-  if (text === "") return; // 絵文字だけ・メンションだけ・画像や動画以外の添付だけの発言
+  if (text === "") return; // 絵文字だけ・メンションだけ・画像・動画・音声以外の添付だけの発言
   enqueueText(session, text);
 }
 
