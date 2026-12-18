@@ -204,6 +204,24 @@ test("contentTypeがなくても拡張子で画像や動画と判定する", () 
   );
 });
 
+test("音声の添付を知らせる", () => {
+  assert.equal(
+    toAttachmentNotice([{ contentType: "audio/ogg", name: "voice-message.ogg" }]),
+    "音声がアップロードされました",
+  );
+  assert.equal(
+    toAttachmentNotice([{ contentType: null, name: "song.MP3" }]),
+    "音声がアップロードされました",
+  );
+  assert.equal(
+    toAttachmentNotice([
+      { contentType: "image/png", name: "a.png" },
+      { contentType: "audio/mpeg", name: "b.mp3" },
+    ]),
+    "画像と音声がアップロードされました",
+  );
+});
+
 test("画像や動画以外の添付は知らせない", () => {
   assert.equal(toAttachmentNotice([{ contentType: "application/pdf", name: "a.pdf" }]), "");
   assert.equal(toAttachmentNotice([]), "");
@@ -513,6 +531,20 @@ test("読み上げ用に置き換える決まった言い回しは、すべて�
     toAttachmentNotice([
       { contentType: "image/png", name: "a.png" },
       { contentType: "video/mp4", name: "a.mp4" },
+    ]),
+    toAttachmentNotice([{ contentType: "audio/ogg", name: "a.ogg" }]),
+    toAttachmentNotice([
+      { contentType: "image/png", name: "a.png" },
+      { contentType: "audio/ogg", name: "a.ogg" },
+    ]),
+    toAttachmentNotice([
+      { contentType: "video/mp4", name: "a.mp4" },
+      { contentType: "audio/ogg", name: "a.ogg" },
+    ]),
+    toAttachmentNotice([
+      { contentType: "image/png", name: "a.png" },
+      { contentType: "video/mp4", name: "a.mp4" },
+      { contentType: "audio/ogg", name: "a.ogg" },
     ]),
   ];
   assert.deepEqual(outputs.sort(), [...FIXED_PHRASES].sort());
